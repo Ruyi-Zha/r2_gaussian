@@ -49,7 +49,9 @@ namespace FORWARD
 		const int nVoxel_x, int nVoxel_y, int nVoxel_z,
 		const float3* means3D_norm,
 		const float* conic_opacity,
+		const float* powers,
 		uint32_t* n_contrib,
+		const int kernel_kind,
 		float* out_volume);
 }
 

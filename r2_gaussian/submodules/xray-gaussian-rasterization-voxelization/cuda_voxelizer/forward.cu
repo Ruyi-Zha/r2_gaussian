@@ -15,6 +15,16 @@
 #include <cooperative_groups/reduce.h>
 namespace cg = cooperative_groups;
 
+static __device__ __forceinline__ float generalizedGaussianMassNormalization(
+	const float p)
+{
+	constexpr float GAUSSIAN_VOLUME = 15.749609945722419f;
+	constexpr float FOUR_PI = 12.566370614359173f;
+	const float volume = FOUR_PI * powf(2.0f, 3.0f / p)
+		* tgammaf(3.0f / p) / p;
+	return GAUSSIAN_VOLUME / volume;
+}
+
 // Forward method for converting scale and rotation properties of each
 // Gaussian to a 3D covariance matrix in world space. Also takes care
 // of quaternion normalization.
@@ -188,7 +198,9 @@ renderCUDA(
 	const int nVoxel_x, int nVoxel_y, int nVoxel_z,
 	const float3* __restrict__ points_xyz_vol,
 	const float* __restrict__ conic_opacity,
+	const float* __restrict__ powers,
 	uint32_t* __restrict__ n_contrib,
+	const int kernel_kind,
 	float* __restrict__ out_volume
 	)
 {
@@ -225,6 +237,7 @@ renderCUDA(
 	__shared__ float collected_conic_e[BLOCK3D_SIZE];
 	__shared__ float collected_conic_f[BLOCK3D_SIZE];
 	__shared__ float collected_o[BLOCK3D_SIZE];
+	__shared__ float collected_power[BLOCK3D_SIZE];
 
 	// Initialize helper variables
 	uint32_t contributor = 0;
@@ -253,6 +266,8 @@ renderCUDA(
 			collected_conic_e[block.thread_rank()] = conic_opacity[coll_id * 7 + 4];
 			collected_conic_f[block.thread_rank()] = conic_opacity[coll_id * 7 + 5];
 			collected_o[block.thread_rank()] = conic_opacity[coll_id * 7 + 6];
+			collected_power[block.thread_rank()] =
+				powers == nullptr ? 2.0f : powers[coll_id];
 		}
 		block.sync();
 		
@@ -270,8 +285,12 @@ renderCUDA(
 			float conic_e = collected_conic_e[j];
 			float conic_f = collected_conic_f[j];
 			float opa = collected_o[j];
+			const float p = collected_power[j];
 
-			float power = - 0.5 * (conic_a * d.x * d.x + conic_d * d.y * d.y + conic_f * d.z * d.z) - conic_b * d.x * d.y - conic_c * d.x * d.z - conic_e * d.y * d.z;
+			const float q =
+				conic_a * d.x * d.x + conic_d * d.y * d.y +
+				conic_f * d.z * d.z + 2.0f * conic_b * d.x * d.y +
+				2.0f * conic_c * d.x * d.z + 2.0f * conic_e * d.y * d.z;
 			
 			// printf("conic_a: %f\n", conic_a);
 			// printf("conic_b: %f\n", conic_b);
@@ -285,11 +304,27 @@ renderCUDA(
 			// printf("d.x: %f, d.y: %f, d.z: %f\n", d.x, d.y, d.z);
 			// printf("power: %f\n", power);
 
-			if (power > 0.0f)
+			if (q < 0.0f)
 				continue;
 
-			// float alpha = min(1.0f, opa * exp(power));
-			float alpha = opa * exp(power);
+			float G;
+			if (kernel_kind == 1)
+			{
+				const float sqrt3 = 1.7320508075688772f;
+				const float r = sqrtf(q);
+				G = (1.0f + sqrt3 * r) * expf(-sqrt3 * r);
+			}
+			else if (powers != nullptr)
+			{
+				const float q_power = q == 0.0f ? 0.0f : powf(q, 0.5f * p);
+				G = generalizedGaussianMassNormalization(p)
+					* expf(-0.5f * q_power);
+			}
+			else
+			{
+				G = expf(-0.5f * q);
+			}
+			float alpha = opa * G;
 			if (alpha < 0.000001f)
 				continue;
 
@@ -321,7 +356,9 @@ void FORWARD::render(
 	const int nVoxel_x, int nVoxel_y, int nVoxel_z,
 	const float3* means3D_norm,
 	const float* conic_opacity,
+	const float* powers,
 	uint32_t* n_contrib,
+	const int kernel_kind,
 	float* out_volume)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> > (
@@ -330,7 +367,9 @@ void FORWARD::render(
 		nVoxel_x, nVoxel_y, nVoxel_z,
 		means3D_norm,
 		conic_opacity,
+		powers,
 		n_contrib,
+		kernel_kind,
 		out_volume
 		);
 	

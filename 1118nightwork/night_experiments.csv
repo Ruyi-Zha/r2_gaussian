@@ -1,0 +1,12 @@
+﻿实验名,改动的参数,训练时间min,psnr3d,ssim3d,最终高斯数
+piston_cone_mg10k,--max_num_gaussians 10000,4.14,21.803,0.7954,49190
+piston_cone_mg60k,--max_num_gaussians 30000（目录名60k与实际cfg不符）,4.06,21.806,0.7961,49187
+piston_cone_dgt2e4,--densify_grad_threshold 0.0002,4.69,21.806,0.8020,51932
+piston_cone_dui8000,--densify_until_iter 8000,7.77,22.143,0.8033,103023
+night_mg100k,--max_num_gaussians 100000,7.24,22.163,0.7990,100226
+night_mg60k,--max_num_gaussians 60000,5.25,22.009,0.8100,66820
+night_nossim,--lambda_dssim 0,4.92,21.738,0.8105,77003
+night_notv,--lambda_tv 0,6.51,20.177,0.7560,103788
+night_fast3k,--max_num_gaussians 30000 --iterations 3000,1.27,19.833,0.7282,49379
+night_dui8000v,--densify_until_iter 8000（复跑验证）,7.33,22.131,0.8052,102796
+night_best30k,--iterations 30000 --max_num_gaussians 60000,15.5,22.854,0.8273,66717

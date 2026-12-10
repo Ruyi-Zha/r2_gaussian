@@ -1,0 +1,60 @@
+# Geometry copied from 3DGR-CT/Line_geometry_projector.py
+mode: cone
+trajectory: line
+filter: null
+
+# The processed PCB volume is [raw_Z, raw_Y, raw_X]. scanAxis z maps the
+# reference projector's translation to raw_X (image height), while its centre
+# ray travels along world X/raw_Z and therefore integrates the 50 layers.
+# Central nominal magnification: DSD / DSO = 4.
+DSD: 800.0
+DSO: 200.0
+disStep: 4.248344229467642
+scanAxis: z
+
+# Detector arrays are [v, u]; physical dimensions in mm.
+nDetector:
+- 1024
+- 1024
+dDetector:
+- 0.1
+- 0.1
+sDetector:
+- 102.4
+- 102.4
+
+# Physical object is 256 x 256 x 50 with 0.085 mm voxels.
+# Preserve the line pipeline's [raw_Z, raw_Y, raw_X] storage and thickness axis.
+nVoxel:
+- 50
+- 256
+- 256
+dVoxel:
+- 0.085
+- 0.085
+- 0.085
+sVoxel:
+- 4.25
+- 21.76
+- 21.76
+
+offOrigin:
+- 0.0
+- 0.0
+- 0.0
+offDetector:
+- 0.0
+- 0.0
+
+accuracy: 0.5
+previewSliceAxis: 0
+restoreRawSliceXY: true
+rotateProjectionPreview180: false
+transposeProjectionPreview: true
+randomSeed: 0
+
+noise: false
+possion_noise: 100000
+gaussian_noise:
+- 0
+- 10

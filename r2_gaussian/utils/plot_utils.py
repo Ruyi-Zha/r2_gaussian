@@ -4,11 +4,8 @@ from matplotlib.widgets import Slider
 import matplotlib.pyplot as plt
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 import torch
-from scipy.spatial.transform import Rotation
 from tqdm import trange
-import open3d as o3d
 import sys
-from skimage import measure
 import cv2
 
 sys.path.append("./")
@@ -23,6 +20,8 @@ def show_gaussians(
     mesh_resoltuion=3,
 ):
     """Visualize gaussians for debugging."""
+    import open3d as o3d
+
     g_density = t2a(gaussians.get_density)[:, 0]
     indices = g_density != 0
     g_density = g_density[indices]
@@ -79,6 +78,9 @@ def show_gaussians(
 
 
 def create_o3d_ellipse(center, scale, quad, density, resolution=5):
+    import open3d as o3d
+    from scipy.spatial.transform import Rotation
+
     axes_lengths = 1 * scale
     r = Rotation.from_quat(quad)
     rotation_matrix = r.as_matrix()
@@ -450,6 +452,8 @@ def show_two_volume(
 def create_textured_camera(
     K, w2c, scale, camera_color, width, height, id=None, image=None
 ):
+    import open3d as o3d
+
     # Create a line set
     cam = o3d.geometry.LineSet.create_camera_visualization(
         view_width_px=width,
@@ -520,6 +524,9 @@ def create_textured_camera(
 
 
 def create_vol_mesh(ct_array, origin, spacing, direction=np.eye(3), level=0.5):
+    import open3d as o3d
+    from skimage import measure
+
     origin = np.array(origin)
     spacing = np.array(spacing)
     # Extract an isosurface using the marching cubes algorithm

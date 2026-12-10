@@ -15,6 +15,58 @@
 #include <cooperative_groups/reduce.h>
 namespace cg = cooperative_groups;
 
+static __device__ __forceinline__ float digammaPositive(float x)
+{
+	// Recurrence to a stable asymptotic region followed by the standard
+	// Bernoulli expansion.  Here x=1/p is positive and lies in [1/6, 1/2].
+	float value = 0.0f;
+	while (x < 6.0f)
+	{
+		value -= 1.0f / x;
+		x += 1.0f;
+	}
+	const float inv = 1.0f / x;
+	const float inv2 = inv * inv;
+	value += logf(x) - 0.5f * inv - inv2 * (
+		1.0f / 12.0f - inv2 * (1.0f / 120.0f - inv2 / 252.0f));
+	return value;
+}
+
+static __device__ __forceinline__ void generalizedGaussianFootprintGrad(
+	const float q, const float p, float& G, float& dG_dq, float& dG_dp)
+{
+	const float inv_p = 1.0f / p;
+	const float line_factor = powf(2.0f, 1.0f + inv_p)
+		* tgammaf(inv_p) * inv_p;
+	constexpr float GAUSSIAN_VOLUME = 15.749609945722419f;
+	constexpr float TWO_PI = 6.283185307179586f;
+	const float footprint_area = TWO_PI * powf(2.0f, 2.0f * inv_p)
+		* tgammaf(2.0f * inv_p) * inv_p;
+	const float projection_normalization = GAUSSIAN_VOLUME
+		/ (line_factor * footprint_area);
+	const float q_power = powf(q, 0.5f * p);
+	G = projection_normalization * line_factor * expf(-0.5f * q_power);
+	// The normalization cancels the p-dependent integral of the complete
+	// footprint. Thus d log(amplitude)/dp = -d log(footprint_area)/dp.
+	const float d_log_amplitude_dp = inv_p
+		+ 2.0f * (logf(2.0f) + digammaPositive(2.0f * inv_p))
+			* inv_p * inv_p;
+
+	// q^(p/2-1) is finite at q=0 for p>=2.  Handle the exact centre
+	// explicitly to avoid 0*log(0) in the p derivative.
+	if (q > 0.0f)
+	{
+		dG_dq = -0.25f * p * powf(q, 0.5f * p - 1.0f) * G;
+		dG_dp = G * (d_log_amplitude_dp
+			- 0.25f * q_power * logf(q));
+	}
+	else
+	{
+		dG_dq = p == 2.0f ? -0.5f * G : 0.0f;
+		dG_dp = G * d_log_amplitude_dp;
+	}
+}
+
 // Backward pass for conversion of spherical harmonics to RGB for
 // each Gaussian.
 //! We dont need it.
@@ -170,7 +222,7 @@ __global__ void computeCov2DCUDA(int P,
 	float3 t = transformPoint4x3(mean, view_matrix);
 
 	glm::mat3 J;
-	float x_grad_mul, y_grad_mul;
+	float x_grad_mul = 1.0f, y_grad_mul = 1.0f;
 	if (mode == 0){  //! parallel beam
 		const float limx = 1.3f;
 		const float limy = 1.3f;
@@ -187,15 +239,17 @@ __global__ void computeCov2DCUDA(int P,
 	}
 	else  //! cone beam
 	{
-		const float limx = 1.3f * tan_fovx;
-		const float limy = 1.3f * tan_fovy;
-		const float txtz = t.x / t.z;
-		const float tytz = t.y / t.z;
-		t.x = min(limx, max(-limx, txtz)) * t.z;
-		t.y = min(limy, max(-limy, tytz)) * t.z;
-		
-		x_grad_mul = txtz < -limx || txtz > limx ? 0 : 1;
-		y_grad_mul = tytz < -limy || tytz > limy ? 0 : 1;
+		if (mode == 1)
+		{
+			const float limx = 1.3f * tan_fovx;
+			const float limy = 1.3f * tan_fovy;
+			const float txtz = t.x / t.z;
+			const float tytz = t.y / t.z;
+			t.x = min(limx, max(-limx, txtz)) * t.z;
+			t.y = min(limy, max(-limy, tytz)) * t.z;
+			x_grad_mul = txtz < -limx || txtz > limx ? 0 : 1;
+			y_grad_mul = tytz < -limy || tytz > limy ? 0 : 1;
+		}
 
 		const float l = sqrt(t.x * t.x +  t.y * t.y + t.z * t.z);
 		J = glm::mat3(
@@ -231,14 +285,15 @@ __global__ void computeCov2DCUDA(int P,
 	float denom2inv = 1.0f / ((denom * denom) + 0.0000001f);
 	float diamond = hata * hatd - hatb * hatb;
 
-	//! mu part gradient
+	//! Conditional ray-scale gradient. The Gaussian sqrt(2*pi) constant is
+	//! applied in renderCUDA, matching the established baseline ordering.
 	float circ = hata * hatd * hatf + 2 * hatb * hatc * hate - hata * hate * hate - hatf * hatb * hatb - hatd * hatc * hatc;
-	float mu_square = 2 * M_PI * circ / diamond;
+	float mu_square = circ / diamond;
 	float mu = 0.0f;
 	if (mu_square > 0.0f){
-		mu = sqrt(2 * M_PI * circ / diamond);
+		mu = sqrt(mu_square);
 	}
-	float pi_mu= M_PI / (mu + 0.0000001f);
+	float ray_scale_grad = 0.5f / (mu + 0.0000001f);
 	float circ_diamond = circ / diamond;
 
 	if (denom2inv != 0.0f && mu != 0.0f)
@@ -248,12 +303,12 @@ __global__ void computeCov2DCUDA(int P,
 		dL_dhatd = denom2inv * (-hata * hata * dL_dconic.z + hata * hatb * dL_dconic.y + (denom - hata * hatd) * dL_dconic.x);  // We remove 2 here because in render we do not *0.5
 		dL_dhatb = denom2inv * (2 * hatb * hatd * dL_dconic.x - (denom + 2 * hatb * hatb) * dL_dconic.y + 2 * hata * hatb * dL_dconic.z);
 
-		dL_dhata += pi_mu * ((hatd * hatf - hate * hate) / diamond -  hatd * circ_diamond / diamond) * dL_dmu;
-		dL_dhatb += pi_mu * ((2 * hatc * hate - 2 * hatf * hatb) / diamond + 2 * hatb * circ_diamond / diamond) * dL_dmu;
-		dL_dhatc += pi_mu * ((2 * hatb * hate - 2 * hatd * hatc) / diamond) * dL_dmu;
-		dL_dhatd += pi_mu * ((hata * hatf - hatc * hatc) / diamond -  hata *circ_diamond / diamond) * dL_dmu;
-		dL_dhate += pi_mu * ((2 * hatb * hatc - 2 * hata * hate) / diamond) * dL_dmu;
-		dL_dhatf += pi_mu * ((hata * hatd - hatb * hatb) / diamond) * dL_dmu;
+		dL_dhata += ray_scale_grad * ((hatd * hatf - hate * hate) / diamond -  hatd * circ_diamond / diamond) * dL_dmu;
+		dL_dhatb += ray_scale_grad * ((2 * hatc * hate - 2 * hatf * hatb) / diamond + 2 * hatb * circ_diamond / diamond) * dL_dmu;
+		dL_dhatc += ray_scale_grad * ((2 * hatb * hate - 2 * hatd * hatc) / diamond) * dL_dmu;
+		dL_dhatd += ray_scale_grad * ((hata * hatf - hatc * hatc) / diamond -  hata *circ_diamond / diamond) * dL_dmu;
+		dL_dhate += ray_scale_grad * ((2 * hatb * hatc - 2 * hata * hate) / diamond) * dL_dmu;
+		dL_dhatf += ray_scale_grad * ((hata * hatd - hatb * hatb) / diamond) * dL_dmu;
 
 		// Gradients of loss L w.r.t. each 3D covariance matrix (Vrk) entry
 		// dL_da
@@ -276,7 +331,7 @@ __global__ void computeCov2DCUDA(int P,
 			dL_dcov[6 * idx + i] = 0;
 	}
 
-	if (mode == 1){
+	if (mode != 0){
 		// Gradients of loss w.r.t. M
 		// cov2D = transpose(M) * transpose(Vrk) * M;
 
@@ -443,6 +498,42 @@ __global__ void preprocessCUDA(
 		computeCov3D(idx, scales[idx], scale_modifier, rotations[idx], dL_dcov3D, dL_dscale, dL_drot);
 }
 
+
+// Block-wide sum of `val` over all threads of `block`; the total is valid
+// on thread 0 only.  Every thread of the block must call this together.
+// Written manually because cg::reduce rejects thread_block groups in
+// CUDA 11.x (static_assert in details/reduce.h).
+__device__ __forceinline__ float blockReduceSum(
+	const float val, const unsigned int tid, float* smem_partials)
+{
+	// Level 1: warp-level reduction through register shuffles.
+	float v = val;
+	v += __shfl_down_sync(0xffffffffu, v, 16);
+	v += __shfl_down_sync(0xffffffffu, v, 8);
+	v += __shfl_down_sync(0xffffffffu, v, 4);
+	v += __shfl_down_sync(0xffffffffu, v, 2);
+	v += __shfl_down_sync(0xffffffffu, v, 1);
+
+	// Level 2: one partial sum per warp goes through shared memory,
+	// then warp 0 reduces the partials.
+	if ((tid & 31u) == 0u)
+		smem_partials[tid >> 5] = v;
+	__syncthreads();
+
+	float result = 0.0f;
+	if (tid < 32u)
+	{
+		// BLOCK_SIZE is 256 -> exactly 8 warps -> 8 partials
+		const float partial = (tid < 8u) ? smem_partials[tid] : 0.0f;
+		result = partial;
+		result += __shfl_down_sync(0xffffffffu, result, 16);
+		result += __shfl_down_sync(0xffffffffu, result, 8);
+		result += __shfl_down_sync(0xffffffffu, result, 4);
+		result += __shfl_down_sync(0xffffffffu, result, 2);
+		result += __shfl_down_sync(0xffffffffu, result, 1);
+	}
+	return result;
+}
 // Backward version of the rendering procedure.
 template <uint32_t C>
 __global__ void __launch_bounds__(BLOCK_X * BLOCK_Y)
@@ -453,11 +544,14 @@ renderCUDA(
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
 	const float* __restrict__ mus,
+	const float* __restrict__ powers,
 	const uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ dL_dpixels,
 	float3* __restrict__ dL_dmean2D,
 	float4* __restrict__ dL_dconic2D,
 	float* __restrict__ dL_dopacity,
+	float* __restrict__ dL_dpower,
+	const int kernel_kind,
 	float* __restrict__ dL_dmu)
 {	
 	// We rasterize again. Compute necessary block info.
@@ -481,7 +575,8 @@ renderCUDA(
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
 	__shared__ float collected_mu[BLOCK_SIZE];
-
+	__shared__ float collected_power[BLOCK_SIZE];
+	__shared__ float grad_scratch[8];
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
 	uint32_t contributor = toDo;
@@ -491,7 +586,9 @@ renderCUDA(
 	if (inside)
 		for (int i = 0; i < C; i++)
 			dL_dpixel[i] = dL_dpixels[i * H * W + pix_id];
-
+	else
+		for (int i = 0; i < C; i++)
+			dL_dpixel[i] = 0.0f;//add else branch to zero initialization11/25 
 	// Gradient of pixel coordinate w.r.t. normalized 
 	// screen-space viewport corrdinates (-1 to 1)
 	const float ddelx_dx = 0.5 * W;
@@ -511,33 +608,63 @@ renderCUDA(
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
 			collected_mu[block.thread_rank()] = mus[coll_id];
+			const float p = powers == nullptr ? 2.0f : powers[coll_id];
+			collected_power[block.thread_rank()] = p;
 		}
 		block.sync();
 
 		// Iterate over Gaussians
-		for (int j = 0; !done && j < min(BLOCK_SIZE, toDo); j++)
+		for (int j = 0; j < min(BLOCK_SIZE, toDo); j++)//for (int j = 0; !done && j < min(BLOCK_SIZE, toDo); j++)remove !done
 		{
 			// Keep track of current Gaussian ID. Skip, if this one
 			// is behind the last contributor for this pixel.
+						// Keep track of current Gaussian ID. Skip, if this one
+			// is behind the last contributor for this pixel.
 			contributor--;
-			if (contributor >= last_contributor)
-				continue;
+			bool active = !done && (contributor < last_contributor);
 
 			// Compute blending values, as before.
 			const float2 xy = collected_xy[j];
 			const float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			const float4 con_o = collected_conic_opacity[j];
 			float mu = collected_mu[j];
-			const float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
-			if (power > 0.0f)
-				continue;
+			const float p = collected_power[j];
+			const float q = con_o.x * d.x * d.x
+				+ 2.0f * con_o.y * d.x * d.y
+				+ con_o.z * d.y * d.y;
+			if (q < 0.0f)
+				active = false;
 
-			const float G = exp(power);
-
-			// const float alpha = min(1.0f, con_o.w * mu * G);
-			const float alpha = con_o.w * mu * G;
-			if (alpha <0.00001f)
-				continue;
+			float G;
+			float dG_dq;
+			float dG_dp = 0.0f;
+			if (active)
+			{
+				if (kernel_kind == 1)
+				{
+					constexpr float SQRT_3 = 1.7320508075688772f;
+					constexpr float MATERN32_LINE_FACTOR = 2.309401076758503f;
+					const float r = sqrtf(q);
+					const float exp_term = expf(-SQRT_3 * r);
+					G = MATERN32_LINE_FACTOR * (1.0f + SQRT_3 * r) * exp_term;
+					// d/dq [(4/a)(1+a*sqrt(q))exp(-a*sqrt(q))]
+					// is -2*a*exp(-a*sqrt(q)), including the q->0 limit.
+					dG_dq = -2.0f * SQRT_3 * exp_term;
+				}
+				else if (powers != nullptr)
+				{
+					generalizedGaussianFootprintGrad(q, p, G, dG_dq, dG_dp);
+				}
+				else
+				{
+					constexpr float SQRT_2PI = 2.5066282746310005f;
+					G = SQRT_2PI * expf(-0.5f * q);
+					dG_dq = -0.5f * G;
+				}
+				const float alpha = con_o.w * mu * G;
+				if (alpha < 0.00001f)
+					active = false;
+			}
 
 			// Propagate gradients to per-Gaussian colors and keep
 			// gradients w.r.t. alpha (blending factor for a Gaussian/pixel
@@ -553,23 +680,49 @@ renderCUDA(
 
 			// Helpful reusable temporary variables
 			const float dL_dG = con_o.w * mu * dL_dalpha;
-			const float gdx = G * d.x;
-			const float gdy = G * d.y;
-			const float dG_ddelx = -gdx * con_o.x - gdy * con_o.y;
-			const float dG_ddely = -gdy * con_o.z - gdx * con_o.y;
+			const float dq_ddx = 2.0f * con_o.x * d.x + 2.0f * con_o.y * d.y;
+			const float dq_ddy = 2.0f * con_o.y * d.x + 2.0f * con_o.z * d.y;
+			const float dG_ddelx = dG_dq * dq_ddx;
+			const float dG_ddely = dG_dq * dq_ddy;
 
-			// Update gradients w.r.t. 2D mean position of the Gaussian
-			atomicAdd(&dL_dmean2D[global_id].x, dL_dG * dG_ddelx * ddelx_dx); // ddelx_dx is used to compensate ndc2pix
-			atomicAdd(&dL_dmean2D[global_id].y, dL_dG * dG_ddely * ddely_dy); // ddelx_dx is used to compensate ndc2pix
-
-			// Update gradients w.r.t. 2D covariance (2x2 matrix, symmetric)
-			atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG);
-			atomicAdd(&dL_dconic2D[global_id].y, -1.0f * gdx * d.y * dL_dG); // gs code is 0.5f, which is futher compensated in computecov2D
-			atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG);
-
-			// Update gradients w.r.t. opacity of the Gaussian
-			atomicAdd(&(dL_dopacity[global_id]), mu * G * dL_dalpha);
-			atomicAdd(&(dL_dmu[global_id]), con_o.w * G * dL_dalpha);
+			// The 8 per-Gaussian gradient contributions of this thread.
+			// Inactive threads contribute zero.  Every thread of the block
+			// processes the SAME Gaussian at position j, so the block-wide
+			// sum is committed with one atomicAdd per component per
+			// Gaussian, instead of one per (Gaussian, pixel) pair.
+			float g0 = active ? dL_dG * dG_ddelx * ddelx_dx : 0.0f;
+			float g1 = active ? dL_dG * dG_ddely * ddely_dy : 0.0f;
+			float g2 = active ? dL_dG * dG_dq * (d.x * d.x) : 0.0f;
+			float g3 = active ? dL_dG * dG_dq * (2.0f * d.x * d.y) : 0.0f;
+			float g4 = active ? dL_dG * dG_dq * (d.y * d.y) : 0.0f;
+			float g5 = active ? mu * G * dL_dalpha : 0.0f;
+			float g6 = active ? con_o.w * G * dL_dalpha : 0.0f;
+			float g7 = active && powers != nullptr && kernel_kind == 0
+				? con_o.w * mu * dG_dp * dL_dalpha : 0.0f;
+			// Block-wide reduction. cg::reduce is a collective: every
+			// thread of the block must call it with the same group.
+			const unsigned int tid = block.thread_rank();
+			g0 = blockReduceSum(g0, tid, grad_scratch);
+			g1 = blockReduceSum(g1, tid, grad_scratch);
+			g2 = blockReduceSum(g2, tid, grad_scratch);
+			g3 = blockReduceSum(g3, tid, grad_scratch);
+			g4 = blockReduceSum(g4, tid, grad_scratch);
+			g5 = blockReduceSum(g5, tid, grad_scratch);
+			g6 = blockReduceSum(g6, tid, grad_scratch);
+			g7 = blockReduceSum(g7, tid, grad_scratch);
+			// A single thread commits the block's partial sums.
+			if (block.thread_rank() == 0)
+			{
+				atomicAdd(&dL_dmean2D[global_id].x, g0);
+				atomicAdd(&dL_dmean2D[global_id].y, g1);
+				atomicAdd(&dL_dconic2D[global_id].x, g2);
+				atomicAdd(&dL_dconic2D[global_id].y, g3);
+				atomicAdd(&dL_dconic2D[global_id].w, g4);
+				atomicAdd(&(dL_dopacity[global_id]), g5);
+				atomicAdd(&(dL_dmu[global_id]), g6);
+				if (powers != nullptr && kernel_kind == 0)
+					atomicAdd(&(dL_dpower[global_id]), g7);
+			}
 		}
 	}
 }
@@ -644,11 +797,14 @@ void BACKWARD::render(
 	const float2* means2D,
 	const float4* conic_opacity,
 	const float* mus,
+	const float* powers,
 	const uint32_t* n_contrib,
 	const float* dL_dpixels,
 	float3* dL_dmean2D,
 	float4* dL_dconic2D,
 	float* dL_dopacity,
+	float* dL_dpower,
+	const int kernel_kind,
 	float* dL_dmu
 	)
 {
@@ -659,12 +815,14 @@ void BACKWARD::render(
 		means2D,
 		conic_opacity,
 		mus,
+		powers,
 		n_contrib,
 		dL_dpixels,
 		dL_dmean2D,
 		dL_dconic2D,
 		dL_dopacity,
+		dL_dpower,
+		kernel_kind,
 		dL_dmu
 		);
 }
-

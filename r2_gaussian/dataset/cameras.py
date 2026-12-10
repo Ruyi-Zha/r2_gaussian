@@ -72,6 +72,7 @@ class Camera(nn.Module):
                 fovY=self.FoVy,
                 mode=mode,
                 scanner_cfg=scanner_cfg,
+                view_parameter=self.angle,
             )
             .transpose(0, 1)
             .cuda()

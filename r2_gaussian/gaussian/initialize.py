@@ -47,6 +47,35 @@ def initialize_gaussian(gaussians: GaussianModel, args: ModelParams, loaded_iter
 
         print(f"Initialize Gaussians with {osp.basename(ply_path)}")
         ply_type = ply_path.split(".")[-1]
+        if ply_type == "npz":
+            import torch
+
+            with np.load(ply_path, allow_pickle=False) as data:
+                xyz = data["xyz"].copy()
+                density = data["density"].copy()
+                scales = data["scales"].copy()
+                rotations = data["rotations"].copy()
+            n = len(xyz)
+            if (xyz.shape != (n, 3) or density.shape != (n, 1)
+                    or scales.shape != (n, 3) or rotations.shape != (n, 4)
+                    or n == 0):
+                raise ValueError("Invalid adaptive initialization array shapes")
+            if not all(np.isfinite(a).all() for a in (xyz, density, scales, rotations)):
+                raise ValueError("Non-finite adaptive initialization")
+            if (scales <= 0).any() or (density <= 0).any():
+                raise ValueError("Initial scales and densities must be positive")
+            if not np.allclose(np.linalg.norm(rotations, axis=1), 1, atol=1e-4):
+                raise ValueError("Initial quaternions must be normalized (w,x,y,z)")
+            gaussians.create_from_pcd(xyz, density, 1.0)
+            with torch.no_grad():
+                values = torch.as_tensor(scales, device="cuda", dtype=torch.float32)
+                if gaussians.scale_bound is not None:
+                    lo, hi = gaussians.scale_bound
+                    if (values <= lo).any() or (values >= hi).any():
+                        raise ValueError("Adaptive scales exceed training scale bounds")
+                gaussians._scaling.copy_(gaussians.scaling_inverse_activation(values))
+                gaussians._rotation.copy_(torch.as_tensor(rotations, device="cuda"))
+            return loaded_iter
         if ply_type == "npy":
             point_cloud = np.load(ply_path)
             xyz = point_cloud[:, :3]

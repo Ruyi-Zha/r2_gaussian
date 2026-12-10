@@ -29,10 +29,13 @@ namespace BACKWARD
 		const float sVoxel_x, float sVoxel_y, float sVoxel_z,
 		const float3* means3D_norm,
 		const float* conic_opacity,
+		const float* powers,
 		const uint32_t* n_contrib,
 		const float* dL_dpixels,
 		float3* dL_dmean3D_norm,
 		float* dL_dconic3D,
+		float* dL_dpower,
+		const int kernel_kind,
 		float* dL_dopacity);
 
 	void preprocess(

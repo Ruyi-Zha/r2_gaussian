@@ -201,6 +201,7 @@ int CudaRasterizer::Rasterizer::forward(
 	const int width, int height,
 	const float* means3D,
 	const float* opacities,
+	const float* powers,
 	const float* scales,
 	const float scale_modifier,
 	const float* rotations,
@@ -211,6 +212,7 @@ int CudaRasterizer::Rasterizer::forward(
 	const float tan_fovx, float tan_fovy,
 	const bool prefiltered,
 	const int mode,
+	const int kernel_kind,
 	float* out_color,
 	int* radii,
 	bool debug)
@@ -324,7 +326,9 @@ int CudaRasterizer::Rasterizer::forward(
 		geomState.means2D,
 		geomState.conic_opacity,
 		geomState.mus,
+		powers,
 		imgState.n_contrib,
+		kernel_kind,
 		out_color), debug)
 
 	return num_rendered;
@@ -336,6 +340,7 @@ void CudaRasterizer::Rasterizer::backward(
 	const int P, int R, 
 	const int width, int height,
 	const float* means3D,
+	const float* powers,
 	const float* scales,
 	const float scale_modifier,
 	const float* rotations,
@@ -352,12 +357,14 @@ void CudaRasterizer::Rasterizer::backward(
 	float* dL_dmean2D,
 	float* dL_dconic,
 	float* dL_dopacity,
+	float* dL_dpower,
 	float* dL_dmu,
 	float* dL_dmean3D,
 	float* dL_dcov3D,
 	float* dL_dscale,
 	float* dL_drot,
 	const int mode,
+	const int kernel_kind,
 	bool debug)
 {
 	GeometryState geomState = GeometryState::fromChunk(geom_buffer, P);
@@ -387,11 +394,14 @@ void CudaRasterizer::Rasterizer::backward(
 		geomState.means2D,
 		geomState.conic_opacity,
 		geomState.mus,
+		powers,
 		imgState.n_contrib,
 		dL_dpix,
 		(float3*)dL_dmean2D,
 		(float4*)dL_dconic,
 		dL_dopacity,
+		dL_dpower,
+		kernel_kind,
 		dL_dmu), debug)
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance

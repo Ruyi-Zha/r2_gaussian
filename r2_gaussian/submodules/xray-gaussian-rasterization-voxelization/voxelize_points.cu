@@ -30,6 +30,7 @@ std::tuple<int, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torc
 VoxelizeGaussiansCUDA(
 	const torch::Tensor& means3D,
     const torch::Tensor& opacity,
+	const torch::Tensor& powers,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,
 	const float scale_modifier,
@@ -44,6 +45,7 @@ VoxelizeGaussiansCUDA(
     const float center_y,
     const float center_z,
 	const bool prefiltered,
+	const int kernel_kind,
 	const bool debug)
 {
 	if (means3D.ndimension() != 2 || means3D.size(1) != 3) {
@@ -51,6 +53,9 @@ VoxelizeGaussiansCUDA(
 	}
 
 	const int P = means3D.size(0);
+	if (powers.numel() != 0 && powers.numel() != P) {
+		AT_ERROR("powers must be empty or contain one value per Gaussian");
+	}
 
     auto int_opts = means3D.options().dtype(torch::kInt32);
     auto float_opts = means3D.options().dtype(torch::kFloat32);
@@ -82,11 +87,13 @@ VoxelizeGaussiansCUDA(
 			center_x, center_y, center_z,
             means3D.contiguous().data<float>(),
             opacity.contiguous().data<float>(), 
+			powers.numel() == 0 ? nullptr : powers.contiguous().data_ptr<float>(),
             scales.contiguous().data_ptr<float>(),
             scale_modifier,
             rotations.contiguous().data_ptr<float>(),
             cov3D_precomp.contiguous().data<float>(), 
             prefiltered,
+			kernel_kind,
             out_volume.contiguous().data<float>(),
             radii_x.contiguous().data<int>(),
 			radii_y.contiguous().data<int>(),
@@ -99,9 +106,10 @@ VoxelizeGaussiansCUDA(
 
 
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
 VoxelizeGaussiansBackwardCUDA(
 	const torch::Tensor& means3D,
+	const torch::Tensor& powers,
 	const torch::Tensor& radii_x,
 	const torch::Tensor& radii_y,
 	const torch::Tensor& radii_z,
@@ -123,6 +131,7 @@ VoxelizeGaussiansBackwardCUDA(
     const float center_x,
     const float center_y,
     const float center_z,
+	const int kernel_kind,
 	const bool debug)
 {
 	const int P = means3D.size(0);
@@ -131,6 +140,9 @@ VoxelizeGaussiansBackwardCUDA(
 	torch::Tensor dL_dmeans3D_norm = torch::zeros({P, 3}, means3D.options());
 	torch::Tensor dL_dconic3D = torch::zeros({P, 6}, means3D.options());
 	torch::Tensor dL_dopacity = torch::zeros({P, 1}, means3D.options());
+	torch::Tensor dL_dpowers = powers.numel() == 0
+		? torch::zeros_like(powers)
+		: torch::zeros({P, 1}, means3D.options());
 	torch::Tensor dL_dcov3D = torch::zeros({P, 6}, means3D.options());
 	torch::Tensor dL_dscales = torch::zeros({P, 3}, means3D.options());
 	torch::Tensor dL_drotations = torch::zeros({P, 4}, means3D.options());
@@ -142,6 +154,7 @@ VoxelizeGaussiansBackwardCUDA(
 		sVoxel_x, sVoxel_y, sVoxel_z,
 		center_x, center_y, center_z,
 		means3D.contiguous().data<float>(),
+		powers.numel() == 0 ? nullptr : powers.contiguous().data_ptr<float>(),
 		scales.data_ptr<float>(),
 		scale_modifier,
 		rotations.data_ptr<float>(),
@@ -156,12 +169,14 @@ VoxelizeGaussiansBackwardCUDA(
 		dL_dmeans3D_norm.contiguous().data<float>(),  
 		dL_dconic3D.contiguous().data<float>(),  
 		dL_dopacity.contiguous().data<float>(),
+		powers.numel() == 0 ? nullptr : dL_dpowers.contiguous().data<float>(),
 		dL_dmeans3D.contiguous().data<float>(),
 		dL_dcov3D.contiguous().data<float>(),
 		dL_dscales.contiguous().data<float>(),
 		dL_drotations.contiguous().data<float>(),
+		kernel_kind,
 		debug);
 	}
 
-	return std::make_tuple(dL_dopacity, dL_dmeans3D, dL_dcov3D, dL_dscales, dL_drotations);
+	return std::make_tuple(dL_dopacity, dL_dpowers, dL_dmeans3D, dL_dcov3D, dL_dscales, dL_drotations);
 }

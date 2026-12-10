@@ -11,3 +11,22 @@ volume_raw
 FIPS_raw
 FIPS_processed
 other_scripts
+
+# === 本地补充：IDE 缓存 ===
+.idea/
+.vs/
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+
+# === 本地补充：Python / CUDA 编译产物 ===
+*.pyd
+*.so
+*.o
+
+# === 本地补充：大体积数据与临时产物 ===
+*.raw
+*.tcia
+*.pth
+tmp/
+vis_slices/
+kernel_trace.json

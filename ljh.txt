@@ -1,0 +1,29 @@
+cd /root/r2_gaussian
+conda activate r2_gaussian310
+
+
+python data_generator/synthetic_dataset/process_raw_data.py \
+  --metadata data_generator/synthetic_dataset/raw_metadata.py \
+  --output data_generator/synthetic_dataset/volume_processed \
+  --target_size 256
+
+python data_generator/synthetic_dataset/generate_data.py \
+  --vol /root/r2_gaussian/data_generator/synthetic_dataset/volume_processed/3_lvpcb.npy \
+  --scanner /root/r2_gaussian/data_generator/synthetic_dataset/scanner/cone_beam.yml \
+  --output /root/r2_gaussian/data/synthetic_dataset/cone_ntrain_90_angle_90/3_lvpcb_cone \
+  --n_train 90 \
+  --n_test 90
+
+python initialize_pcd.py \
+  --data /root/r2_gaussian/data/synthetic_dataset/cone_ntrain_90_angle_90/3_lvpcb_cone/3_lvpcb_cone \
+  --output /root/r2_gaussian/data/synthetic_dataset/cone_ntrain_90_angle_90/3_lvpcb_cone/3_lvpcb_cone/init_3_lvpcb.npy
+
+
+conda activate r2_gaussian310 && \
+export CUDA_HOME=/usr/local/cuda-12.1 && \
+export PATH=$CUDA_HOME/bin:$PATH && \
+export TORCH_LIB_PATH=/root/miniconda3/envs/r2_gaussian310/lib/python3.10/site-packages/torch/lib && \
+export LD_LIBRARY_PATH=$TORCH_LIB_PATH:$CUDA_HOME/lib64:$LD_LIBRARY_PATH && \
+export PYTHONPATH=/root/r2_gaussian/r2_gaussian/submodules/simple-knn:$PYTHONPATH && \
+cd /root/r2_gaussian
+python -c "from simple_knn._C import distCUDA2; print('OK')"

@@ -178,11 +178,13 @@ int CudaVoxelizer::Voxelizer::forward(
 	const float center_x, float center_y, float center_z,
 	const float* means3D,
 	const float* opacities,
+	const float* powers,
 	const float* scales,
 	const float scale_modifier,
 	const float* rotations,
 	const float* cov3D_precomp,
 	const bool prefiltered,
+	const int kernel_kind,
 	float* out_volume,
 	int* radii_x,
 	int* radii_y,
@@ -294,7 +296,9 @@ int CudaVoxelizer::Voxelizer::forward(
 		nVoxel_x, nVoxel_y, nVoxel_z,
 		geomState.means3D_norm,
 		geomState.conic_opacity,
+		powers,
 		imgState.n_contrib,
+		kernel_kind,
 		out_volume), debug)
 
 	
@@ -310,6 +314,7 @@ void CudaVoxelizer::Voxelizer::backward(
 	const float sVoxel_x, float sVoxel_y, float sVoxel_z,
 	const float center_x, float center_y, float center_z,
 	const float* means3D,
+	const float* powers,
 	const float* scales,
 	const float scale_modifier,
 	const float* rotations,
@@ -324,10 +329,12 @@ void CudaVoxelizer::Voxelizer::backward(
 	float* dL_dmean3D_norm,
 	float* dL_dconic3D,
 	float* dL_dopacity,
+	float* dL_dpower,
 	float* dL_dmean3D,
 	float* dL_dcov3D,
 	float* dL_dscale,
 	float* dL_drot,
+	const int kernel_kind,
 	bool debug)
 {
 	GeometryState geomState = GeometryState::fromChunk(geom_buffer, P);
@@ -361,10 +368,13 @@ void CudaVoxelizer::Voxelizer::backward(
 		sVoxel_x, sVoxel_y, sVoxel_z,
 		geomState.means3D_norm,
 		geomState.conic_opacity,
+		powers,
 		imgState.n_contrib,
 		dL_dpix,
 		(float3*)dL_dmean3D_norm,
 		dL_dconic3D,
+		dL_dpower,
+		kernel_kind,
 		dL_dopacity), debug)
 
 	const float* cov3D_ptr = (cov3D_precomp != nullptr) ? cov3D_precomp : geomState.cov3D;

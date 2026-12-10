@@ -28,11 +28,14 @@ namespace BACKWARD
 		const float2* means2D,
 		const float4* conic_opacity,
 		const float* mus,
+		const float* powers,
 		const uint32_t* n_contrib,
 		const float* dL_dpixels,
 		float3* dL_dmean2D,
 		float4* dL_dconic2D,
 		float* dL_dopacity,
+		float* dL_dpower,
+		const int kernel_kind,
 		float* dL_dmu);
 
 	void preprocess(

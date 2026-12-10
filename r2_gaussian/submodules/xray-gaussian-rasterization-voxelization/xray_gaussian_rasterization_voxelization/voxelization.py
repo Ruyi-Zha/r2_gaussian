@@ -35,12 +35,14 @@ class GaussianVoxelizationSettings(NamedTuple):
     center_y: float
     center_z: float
     prefiltered: bool
+    kernel_kind: int
     debug: bool
 
 
 def voxelize_gaussians(
     means3D,
     opacities,
+    powers,
     scales,
     rotations,
     cov3Ds_precomp,
@@ -49,6 +51,7 @@ def voxelize_gaussians(
     return _VoxelizeGaussians.apply(
         means3D,
         opacities,
+        powers,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -62,6 +65,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         ctx,
         means3D,
         opacities,
+        powers,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -71,6 +75,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         args = (
             means3D,
             opacities,
+            powers,
             scales,
             rotations,
             voxel_settings.scale_modifier,
@@ -85,6 +90,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
             voxel_settings.center_y,
             voxel_settings.center_z,
             voxel_settings.prefiltered,
+            voxel_settings.kernel_kind,
             voxel_settings.debug,
         )
 
@@ -127,6 +133,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         ctx.num_rendered = num_rendered
         ctx.save_for_backward(
             means3D,
+            powers,
             scales,
             rotations,
             cov3Ds_precomp,
@@ -149,6 +156,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         voxel_settings = ctx.voxel_settings
         (
             means3D,
+            powers,
             scales,
             rotations,
             cov3Ds_precomp,
@@ -162,6 +170,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
 
         args = (
             means3D,
+            powers,
             radii_x,
             radii_y,
             radii_z,
@@ -183,6 +192,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
             voxel_settings.center_x,
             voxel_settings.center_y,
             voxel_settings.center_z,
+            voxel_settings.kernel_kind,
             voxel_settings.debug,
         )
 
@@ -194,6 +204,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
             try:
                 (
                     grad_opacities,
+                    grad_powers,
                     grad_means3D,
                     grad_cov3Ds_precomp,
                     grad_scales,
@@ -208,6 +219,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         else:
             (
                 grad_opacities,
+                grad_powers,
                 grad_means3D,
                 grad_cov3Ds_precomp,
                 grad_scales,
@@ -216,6 +228,7 @@ class _VoxelizeGaussians(torch.autograd.Function):
         grads = (
             grad_means3D,
             grad_opacities,
+            grad_powers,
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
@@ -234,6 +247,7 @@ class GaussianVoxelizer(nn.Module):
         self,
         means3D,
         opacities,
+        powers=None,
         scales=None,
         rotations=None,
         cov3D_precomp=None,
@@ -254,11 +268,14 @@ class GaussianVoxelizer(nn.Module):
             rotations = torch.Tensor([])
         if cov3D_precomp is None:
             cov3D_precomp = torch.Tensor([])
+        if powers is None:
+            powers = torch.Tensor([])
 
         # Invoke C++/CUDA rasterization routine
         return voxelize_gaussians(
             means3D,
             opacities,
+            powers,
             scales,
             rotations,
             cov3D_precomp,

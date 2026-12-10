@@ -92,7 +92,7 @@ def getWorld2View2(R, t, translate=np.array([0.0, 0.0, 0.0]), scale=1.0):
     return np.float32(Rt)
 
 
-def getProjectionMatrix(fovX, fovY, mode, scanner_cfg):
+def getProjectionMatrix(fovX, fovY, mode, scanner_cfg, view_parameter=0.0):
     if mode == 0:  # Parallel beam
         # sVoxel = scanner_cfg["sVoxel"][0]  # Assume cube only!
         # sVoxel_half = sVoxel / 2
@@ -115,7 +115,7 @@ def getProjectionMatrix(fovX, fovY, mode, scanner_cfg):
 
         # Projection matrix is eye
         P = torch.eye(4)
-    elif mode == 1:
+    elif mode in [1, 2, 3]:
         znear = 0.01
         zfar = 100.0
         tanHalfFovY = math.tan((fovY / 2))
@@ -137,6 +137,22 @@ def getProjectionMatrix(fovX, fovY, mode, scanner_cfg):
         P[3, 2] = z_sign
         P[2, 2] = z_sign * zfar / (zfar - znear)
         P[2, 3] = -(zfar * znear) / (zfar - znear)
+
+        if mode == 2:
+            # The line scanner's detector plane remains world-aligned while
+            # its centre moves by s*(DSD-DSO)/DSO.  A pinhole camera at
+            # [-s, 0, -DSO] represents this exactly through an off-axis
+            # principal-point shift: x_ndc = P00*(x_cam/z_cam - s/DSO).
+            P[0, 2] = -P[0, 0] * float(view_parameter) / float(
+                scanner_cfg["DSO"]
+            )
+        elif mode == 3:
+            # fdk1024.m keeps the detector parallel to world XY. In the
+            # camera frame its centre is displaced along +v by
+            # DSD*tan(tilt), while the detector plane is at z=DSD.
+            P[1, 2] = -P[1, 1] * math.tan(
+                math.radians(float(scanner_cfg.get("tiltAngle", 45.0)))
+            )
     else:
         raise ValueError("Unsupported mode!")
     return P

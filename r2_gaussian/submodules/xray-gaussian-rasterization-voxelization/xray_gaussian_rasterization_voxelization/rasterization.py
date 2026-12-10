@@ -27,6 +27,7 @@ def rasterize_gaussians(
     means3D,
     means2D,
     opacities,
+    powers,
     scales,
     rotations,
     cov3Ds_precomp,
@@ -36,6 +37,7 @@ def rasterize_gaussians(
         means3D,
         means2D,
         opacities,
+        powers,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -50,6 +52,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         means3D,
         means2D,
         opacities,
+        powers,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -60,6 +63,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         args = (
             means3D,
             opacities,
+            powers,
             scales,
             rotations,
             raster_settings.scale_modifier,
@@ -73,6 +77,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             raster_settings.campos,
             raster_settings.prefiltered,
             raster_settings.mode,
+            raster_settings.kernel_kind,
             raster_settings.debug,
         )
 
@@ -102,6 +107,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         ctx.mode = raster_settings.mode
         ctx.save_for_backward(
             means3D,
+            powers,
             scales,
             rotations,
             cov3Ds_precomp,
@@ -121,6 +127,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         mode = ctx.mode
         (
             means3D,
+            powers,
             scales,
             rotations,
             cov3Ds_precomp,
@@ -133,6 +140,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         # Restructure args as C++ method expects them
         args = (
             means3D,
+            powers,
             radii,
             scales,
             rotations,
@@ -149,6 +157,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             binningBuffer,
             imgBuffer,
             mode,
+            raster_settings.kernel_kind,
             raster_settings.debug,
         )
 
@@ -161,6 +170,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 (
                     grad_means2D,
                     grad_opacities,
+                    grad_powers,
                     _,  # grad_mu
                     grad_means3D,
                     grad_cov3Ds_precomp,
@@ -177,6 +187,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             (
                 grad_means2D,
                 grad_opacities,
+                grad_powers,
                 _,
                 grad_means3D,
                 grad_cov3Ds_precomp,
@@ -187,6 +198,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             grad_means3D,
             grad_means2D,
             grad_opacities,
+            grad_powers,
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
@@ -208,6 +220,7 @@ class GaussianRasterizationSettings(NamedTuple):
     campos: torch.Tensor
     prefiltered: bool
     mode: int
+    kernel_kind: int
     debug: bool
 
 
@@ -231,6 +244,7 @@ class GaussianRasterizer(nn.Module):
         means3D,
         means2D,
         opacities,
+        powers=None,
         scales=None,
         rotations=None,
         cov3D_precomp=None,
@@ -251,12 +265,15 @@ class GaussianRasterizer(nn.Module):
             rotations = torch.Tensor([])
         if cov3D_precomp is None:
             cov3D_precomp = torch.Tensor([])
+        if powers is None:
+            powers = torch.Tensor([])
 
         # Invoke C++/CUDA rasterization routine
         return rasterize_gaussians(
             means3D,
             means2D,
             opacities,
+            powers,
             scales,
             rotations,
             cov3D_precomp,

@@ -15,6 +15,28 @@
 #include <cooperative_groups/reduce.h>
 namespace cg = cooperative_groups;
 
+static __device__ __forceinline__ float generalizedGaussianLineFactor(const float p)
+{
+	// Centre-ray effective thickness of the normalized generalized Gaussian.
+	// This preserves the established 2D-footprint rasterization model; no
+	// discrete samples are taken along the 3D ray.
+	return powf(2.0f, 1.0f + 1.0f / p) * tgammaf(1.0f / p) / p;
+}
+
+static __device__ __forceinline__ float generalizedGaussianProjectionNormalization(
+	const float p, const float line_factor)
+{
+	// Keep the detector-plane integral equal to the p=2 primitive mass.
+	// The unnormalized 2D footprint area is
+	// 2*pi*2^(2/p)*Gamma(2/p)/p. The line factor remains explicit because the
+	// projection model is "2D footprint times fixed p-dependent thickness".
+	constexpr float GAUSSIAN_VOLUME = 15.749609945722419f;
+	constexpr float TWO_PI = 6.283185307179586f;
+	const float footprint_area = TWO_PI * powf(2.0f, 2.0f / p)
+		* tgammaf(2.0f / p) / p;
+	return GAUSSIAN_VOLUME / (line_factor * footprint_area);
+}
+
 // Forward method for converting the input spherical harmonics
 // coefficients of each Gaussian to a simple RGB color.
 // We do not need SH anymore
@@ -98,13 +120,20 @@ __device__ float4 computeCov2D(const float3& mean, float focal_x, float focal_y,
 	}
 	else  // cone beam
 	{	
-		const float limx = 1.3f * tan_fovx;
-		const float limy = 1.3f * tan_fovy;
-		const float txtz = t.x / t.z;
-		const float tytz = t.y / t.z;
-		// t = Phi^-1(x), eq(26)
-		t.x = min(limx, max(-limx, txtz)) * t.z;
-		t.y = min(limy, max(-limy, tytz)) * t.z;
+		// The line scanner (mode 2) is an off-axis cone camera. Its
+		// principal point can lie outside the nominal detector FOV even when
+		// the projected Gaussian itself is visible, so only the centred cone
+		// camera is clamped here.
+		if (mode == 1)
+		{
+			const float limx = 1.3f * tan_fovx;
+			const float limy = 1.3f * tan_fovy;
+			const float txtz = t.x / t.z;
+			const float tytz = t.y / t.z;
+			// t = Phi^-1(x), eq(26)
+			t.x = min(limx, max(-limx, txtz)) * t.z;
+			t.y = min(limy, max(-limy, tytz)) * t.z;
+		}
 		// Jacobian of Affine approximation of projection transformation
 		// eq(29)
 		const float l = sqrt(t.x * t.x +  t.y * t.y + t.z * t.z);
@@ -146,10 +175,14 @@ __device__ float4 computeCov2D(const float3& mean, float focal_x, float focal_y,
 	float hatf = cov[2][2];
 	float diamond = hata * hatd - hatb * hatb;
 	float circ = hata * hatd * hatf + 2 * hatb * hatc * hate - hata * hate * hate - hatf * hatb * hatb - hatd * hatc * hatc;
-	float mu_square = 2 * M_PI * circ / diamond;
+	// Keep the ray-direction conditional scale separate from the Gaussian
+	// integral constant.  This is algebraically equivalent to folding
+	// sqrt(2*pi) into mu, but reproduces the numerical ordering used by the
+	// established high-PSNR Gaussian baseline.
+	float mu_square = circ / diamond;
 	float mu = 0.0f;
 	if (mu_square > 0.0f){
-		mu = sqrt(2 * M_PI * circ / diamond);  //TODO Sometimes mu_square becomes negative, may need to check why.
+		mu = sqrt(mu_square);  //TODO Sometimes mu_square becomes negative, may need to check why.
 	}
 
 	return { float(cov[0][0]), float(cov[0][1]), float(cov[1][1]), float(mu) };
@@ -300,7 +333,9 @@ renderCUDA(
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
 	const float* __restrict__ mus,
+	const float* __restrict__ powers,
 	uint32_t* __restrict__ n_contrib,
+	const int kernel_kind,
 	float* __restrict__ out_color)
 {
 	// Identify current tile and associated min/max pixel range.
@@ -327,6 +362,7 @@ renderCUDA(
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
 	__shared__ float collected_mu[BLOCK_SIZE];
+	__shared__ float collected_power[BLOCK_SIZE];
 
 	// Initialize helper variables
 	uint32_t contributor = 0;
@@ -350,6 +386,8 @@ renderCUDA(
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
 			collected_mu[block.thread_rank()] = mus[coll_id];
+			const float p = powers == nullptr ? 2.0f : powers[coll_id];
+			collected_power[block.thread_rank()] = p;
 		}
 		block.sync();
 
@@ -365,12 +403,40 @@ renderCUDA(
 			float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			float4 con_o = collected_conic_opacity[j];
 			float mu = collected_mu[j];
-			float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
-			if (power > 0.0f)
+			const float p = collected_power[j];
+			const float q = con_o.x * d.x * d.x
+				+ 2.0f * con_o.y * d.x * d.y
+				+ con_o.z * d.y * d.y;
+			if (q < 0.0f)
 				continue;
 
-			//! We compute mu to consider integration.
-			const float alpha = con_o.w * mu * exp(power);
+			float G;
+			if (kernel_kind == 1)
+			{
+				// Matérn-3/2: k(r)=(1+sqrt(3)r)exp(-sqrt(3)r).
+				// 4/sqrt(3) is its exact centre-ray integral in normalized
+				// ray coordinates; mu supplies the physical directional scale.
+				constexpr float SQRT_3 = 1.7320508075688772f;
+				constexpr float MATERN32_LINE_FACTOR = 2.309401076758503f;
+				const float r = sqrtf(q);
+				G = MATERN32_LINE_FACTOR * (1.0f + SQRT_3 * r)
+					* expf(-SQRT_3 * r);
+			}
+			else if (powers != nullptr)
+			{
+				const float q_power = powf(q, 0.5f * p);
+				const float line_factor = generalizedGaussianLineFactor(p);
+				G = generalizedGaussianProjectionNormalization(p, line_factor)
+					* line_factor
+					* expf(-0.5f * q_power);
+			}
+			else
+			{
+				// Preserve the established Gaussian operation order exactly.
+				constexpr float SQRT_2PI = 2.5066282746310005f;
+				G = SQRT_2PI * expf(-0.5f * q);
+			}
+			const float alpha = con_o.w * mu * G;
 			if (alpha < 0.00001f)
 				continue;
 		
@@ -403,7 +469,9 @@ void FORWARD::render(
 	const float2* means2D,
 	const float4* conic_opacity,
 	const float* mus,
+	const float* powers,
 	uint32_t* n_contrib,
+	const int kernel_kind,
 	float* out_color)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> > (
@@ -413,7 +481,9 @@ void FORWARD::render(
 		means2D,
 		conic_opacity,
 		mus,
+		powers,
 		n_contrib,
+		kernel_kind,
 		out_color);
 }
 

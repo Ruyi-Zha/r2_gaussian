@@ -19,6 +19,7 @@ std::tuple<int, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torc
 VoxelizeGaussiansCUDA(
 	const torch::Tensor& means3D,
     const torch::Tensor& opacity,
+	const torch::Tensor& powers,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,
 	const float scale_modifier,
@@ -33,11 +34,13 @@ VoxelizeGaussiansCUDA(
     const float center_y,
     const float center_z,
 	const bool prefiltered,
+	const int kernel_kind,
 	const bool debug);
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
 VoxelizeGaussiansBackwardCUDA(
 	const torch::Tensor& means3D,
+	const torch::Tensor& powers,
 	const torch::Tensor& radii_x,
 	const torch::Tensor& radii_y,
 	const torch::Tensor& radii_z,
@@ -59,4 +62,5 @@ VoxelizeGaussiansBackwardCUDA(
     const float center_x,
     const float center_y,
     const float center_z,
+	const int kernel_kind,
 	const bool debug);

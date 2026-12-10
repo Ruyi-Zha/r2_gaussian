@@ -15,6 +15,9 @@ mode_id = {
     "cone": 1,
 }
 
+LINE_CONE_MODE_ID = 2
+MATLAB_CIRCULAR_MODE_ID = 3
+
 
 class CameraInfo(NamedTuple):
     uid: int
@@ -74,6 +77,8 @@ def readBlenderInfo(path, eval):
         meta_data["scanner"][key_to_scale] = (
             np.array(meta_data["scanner"][key_to_scale]) * scene_scale
         ).tolist()
+    if "disStep" in meta_data["scanner"]:
+        meta_data["scanner"]["disStep"] *= scene_scale
 
     cam_infos = readCTameras(meta_data, path, eval, scene_scale)
     train_cam_infos = cam_infos["train"]
@@ -114,10 +119,24 @@ def readCTameras(meta_data, source_path, eval=False, scene_scale=1.0):
             sys.stdout.flush()
 
             frame_info = meta_data["proj_" + split][i_split]
-            frame_angle = frame_info["angle"]
-
-            # CT 'transform_matrix' is a camera-to-world transform
-            c2w = angle2pose(cam_cfg["DSO"], frame_angle)  # c2w
+            trajectory = cam_cfg.get("trajectory", "circular")
+            if trajectory == "line":
+                frame_parameter = float(frame_info["position"]) * scene_scale
+                c2w = line2pose(
+                    cam_cfg["DSO"],
+                    frame_parameter,
+                    cam_cfg.get("scanAxis", "x"),
+                )
+            elif trajectory == "matlab_circular":
+                frame_parameter = float(frame_info["angle"])
+                c2w = matlab_circular2pose(
+                    cam_cfg["DSO"],
+                    frame_parameter,
+                    cam_cfg.get("tiltAngle", 45.0),
+                )
+            else:
+                frame_parameter = frame_info["angle"]
+                c2w = angle2pose(cam_cfg["DSO"], frame_parameter)
             # get the world-to-camera transform and set R, T
             w2c = np.linalg.inv(c2w)
             R = np.transpose(
@@ -126,18 +145,30 @@ def readCTameras(meta_data, source_path, eval=False, scene_scale=1.0):
             T = w2c[:3, 3]
 
             image_path = osp.join(source_path, frame_info["file_path"])
-            image = np.load(image_path) * scene_scale
+            image = np.load(image_path)
+            if trajectory == "line":
+                # Projection_LineCT stores ASTRA output divided by the
+                # original voxel spacing. Convert it back to a physical line
+                # integral in the normalized scene used by the rasterizer.
+                image = image * float(cam_cfg["dVoxel"][0])
+            else:
+                image = image * scene_scale
             # Note, dDetector is [v, u] not [u, v]
             FovX = np.arctan2(cam_cfg["sDetector"][1] / 2, cam_cfg["DSD"]) * 2
             FovY = np.arctan2(cam_cfg["sDetector"][0] / 2, cam_cfg["DSD"]) * 2
 
-            mode = mode_id[cam_cfg["mode"]]
+            if trajectory == "line":
+                mode = LINE_CONE_MODE_ID
+            elif trajectory == "matlab_circular":
+                mode = MATLAB_CIRCULAR_MODE_ID
+            else:
+                mode = mode_id[cam_cfg["mode"]]
 
             cam_info = CameraInfo(
                 uid=i_split + uid_offset,
                 R=R,
                 T=T,
-                angle=frame_angle,
+                angle=frame_parameter,
                 FovY=FovY,
                 FovX=FovX,
                 image=image,
@@ -188,6 +219,52 @@ def angle2pose(DSO, angle):
     transform[:3, :3] = rot
     transform[:3, 3] = trans
 
+    return transform
+
+
+def line2pose(DSO, position, scan_axis="x"):
+    """Camera-to-world pose matching Line_geometry_projector.py.
+
+    ``position`` is the reference file's s_S value. ``scan_axis='z'`` applies
+    the PCB volume's raw-to-world axis permutation.
+    """
+    transform = np.eye(4, dtype=np.float32)
+    if scan_axis == "x":
+        transform[:3, 3] = np.array([-position, 0.0, -DSO], dtype=np.float32)
+    elif scan_axis == "z":
+        # Camera/projector local (x,y,z) maps to world (z,y,x).
+        transform[:3, :3] = np.array(
+            [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            dtype=np.float32,
+        )
+        transform[:3, 3] = np.array([-DSO, 0.0, -position], dtype=np.float32)
+    else:
+        raise ValueError("Line scan supports scanAxis: x or scanAxis: z")
+    return transform
+
+
+def matlab_circular2pose(DSO, angle, tilt_angle_deg=45.0):
+    """Camera pose for the oblique circular ``fdk1024.m`` detector.
+
+    Camera x/y axes equal ASTRA detector u/v and camera z remains world +Z.
+    The detector is therefore represented as a shifted image plane rather
+    than incorrectly rotating it perpendicular to the centre ray.
+    """
+    cos_phi = np.cos(angle)
+    sin_phi = np.sin(angle)
+    tilt = np.deg2rad(float(tilt_angle_deg))
+    transform = np.eye(4, dtype=np.float32)
+    transform[:3, 0] = np.array([sin_phi, cos_phi, 0.0], dtype=np.float32)
+    transform[:3, 1] = np.array([-cos_phi, sin_phi, 0.0], dtype=np.float32)
+    transform[:3, 2] = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    transform[:3, 3] = np.array(
+        [
+            DSO * np.tan(tilt) * cos_phi,
+            -DSO * np.tan(tilt) * sin_phi,
+            -DSO,
+        ],
+        dtype=np.float32,
+    )
     return transform
 
 

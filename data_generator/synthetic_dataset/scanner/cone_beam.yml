@@ -37,8 +37,11 @@ offDetector: # Offset of Detector (only in two direction)
 accuracy: 0.5 # Accuracy of FWD proj
 
 # Angles
-totalAngle: 360.0 # Total angle  (degree)
+totalAngle: 90.0 # Total angle  (degree)
 startAngle: 0.0 # Start angle (degree)
+previewSliceAxis: 0 # Original 50-slice direction after axis permutation
+restoreRawSliceXY: true # Save slices as raw_volume[:, :, z] with no rotation/flip
+rotateProjectionPreview180: true # Correct PNG display only; projection NPY is unchanged
 
 # Noise (follow TIGRE https://github.com/CERN/TIGRE/blob/master/Python/demos/d03_generateData.py)
 noise: true

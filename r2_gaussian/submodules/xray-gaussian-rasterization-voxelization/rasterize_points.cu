@@ -29,6 +29,7 @@ std::tuple<int, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torc
 RasterizeGaussiansCUDA(
 	const torch::Tensor& means3D,
     const torch::Tensor& opacity,
+	const torch::Tensor& powers,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,
 	const float scale_modifier,
@@ -42,6 +43,7 @@ RasterizeGaussiansCUDA(
 	const torch::Tensor& campos,
 	const bool prefiltered,
 	const int mode,  // Scanner mode (0: parallel beam, 1: cone beam)
+	const int kernel_kind,  // 0: Gaussian, 1: Matern-3/2
 	const bool debug)
 {
   if (means3D.ndimension() != 2 || means3D.size(1) != 3) {
@@ -49,6 +51,9 @@ RasterizeGaussiansCUDA(
   }
   
   const int P = means3D.size(0);
+  if (powers.numel() != 0 && powers.numel() != P) {
+    AT_ERROR("powers must be empty or contain one value per Gaussian");
+  }
   const int H = image_height;
   const int W = image_width;
 
@@ -78,6 +83,7 @@ RasterizeGaussiansCUDA(
 		W, H,
 		means3D.contiguous().data<float>(),
 		opacity.contiguous().data<float>(), 
+		powers.numel() == 0 ? nullptr : powers.contiguous().data_ptr<float>(),
 		scales.contiguous().data_ptr<float>(),
 		scale_modifier,
 		rotations.contiguous().data_ptr<float>(),
@@ -89,6 +95,7 @@ RasterizeGaussiansCUDA(
 		tan_fovy,
 		prefiltered,
 		mode,
+		kernel_kind,
 		out_color.contiguous().data<float>(),
 		radii.contiguous().data<int>(),
 		debug);
@@ -96,9 +103,10 @@ RasterizeGaussiansCUDA(
   return std::make_tuple(rendered, out_color, radii, geomBuffer, binningBuffer, imgBuffer);
 }
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
  RasterizeGaussiansBackwardCUDA(
 	const torch::Tensor& means3D,
+	const torch::Tensor& powers,
 	const torch::Tensor& radii,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,
@@ -115,6 +123,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	const torch::Tensor& binningBuffer,
 	const torch::Tensor& imageBuffer,
 	const int mode,
+	const int kernel_kind,
 	const bool debug) 
 {
   const int P = means3D.size(0);
@@ -125,6 +134,9 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   torch::Tensor dL_dmeans2D = torch::zeros({P, 3}, means3D.options());
   torch::Tensor dL_dconic = torch::zeros({P, 2, 2}, means3D.options());
   torch::Tensor dL_dopacity = torch::zeros({P, 1}, means3D.options());
+  torch::Tensor dL_dpowers = powers.numel() == 0
+      ? torch::zeros_like(powers)
+      : torch::zeros({P, 1}, means3D.options());
   torch::Tensor dL_dmu = torch::zeros({P, 1}, means3D.options()); 
   torch::Tensor dL_dcov3D = torch::zeros({P, 6}, means3D.options());
   torch::Tensor dL_dscales = torch::zeros({P, 3}, means3D.options());
@@ -135,6 +147,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  CudaRasterizer::Rasterizer::backward(P, R,
 	  W, H, 
 	  means3D.contiguous().data<float>(),
+	  powers.numel() == 0 ? nullptr : powers.contiguous().data_ptr<float>(),
 	  scales.data_ptr<float>(),
 	  scale_modifier,
 	  rotations.data_ptr<float>(),
@@ -152,15 +165,17 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
 	  dL_dmeans2D.contiguous().data<float>(),
 	  dL_dconic.contiguous().data<float>(),  
 	  dL_dopacity.contiguous().data<float>(),
+	  powers.numel() == 0 ? nullptr : dL_dpowers.contiguous().data<float>(),
 	  dL_dmu.contiguous().data<float>(),
 	  dL_dmeans3D.contiguous().data<float>(),
 	  dL_dcov3D.contiguous().data<float>(),
 	  dL_dscales.contiguous().data<float>(),
 	  dL_drotations.contiguous().data<float>(),
 	  mode,
+	  kernel_kind,
 	  debug);
   }
-  return std::make_tuple(dL_dmeans2D, dL_dopacity, dL_dmu, dL_dmeans3D, dL_dcov3D, dL_dscales, dL_drotations);
+  return std::make_tuple(dL_dmeans2D, dL_dopacity, dL_dpowers, dL_dmu, dL_dmeans3D, dL_dcov3D, dL_dscales, dL_drotations);
 }
 
 torch::Tensor markVisible(
@@ -183,4 +198,3 @@ torch::Tensor markVisible(
   
   return present;
 }
-

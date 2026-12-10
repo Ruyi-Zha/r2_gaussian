@@ -15,6 +15,35 @@
 #include <cooperative_groups/reduce.h>
 namespace cg = cooperative_groups;
 
+static __device__ __forceinline__ float digammaPositive(float x)
+{
+	float value = 0.0f;
+	while (x < 6.0f)
+	{
+		value -= 1.0f / x;
+		x += 1.0f;
+	}
+	const float inv = 1.0f / x;
+	const float inv2 = inv * inv;
+	value += logf(x) - 0.5f * inv - inv2 * (
+		1.0f / 12.0f - inv2 * (1.0f / 120.0f - inv2 / 252.0f));
+	return value;
+}
+
+static __device__ __forceinline__ void generalizedGaussianMassNormalizationGrad(
+	const float p, float& normalization, float& d_log_normalization_dp)
+{
+	constexpr float GAUSSIAN_VOLUME = 15.749609945722419f;
+	constexpr float FOUR_PI = 12.566370614359173f;
+	const float inv_p = 1.0f / p;
+	const float volume = FOUR_PI * powf(2.0f, 3.0f * inv_p)
+		* tgammaf(3.0f * inv_p) * inv_p;
+	normalization = GAUSSIAN_VOLUME / volume;
+	d_log_normalization_dp = inv_p
+		+ 3.0f * (logf(2.0f) + digammaPositive(3.0f * inv_p))
+			* inv_p * inv_p;
+}
+
 
 // Backward pass for the conversion of scale and rotation to a 
 // 3D covariance matrix for each Gaussian. 
@@ -222,10 +251,13 @@ renderCUDA(
 	const float sVoxel_x, float sVoxel_y, float sVoxel_z,
 	const float3* __restrict__ points_xyz_vol,
 	const float* __restrict__ conic_opacity,
+	const float* __restrict__ powers,
 	const uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ dL_dpixels,
 	float3* __restrict__ dL_dmean3D_norm,
 	float* __restrict__ dL_dconic3D,
+	float* __restrict__ dL_dpower,
+	const int kernel_kind,
 	float* __restrict__ dL_dopacity)
 {
 	auto block = cg::this_thread_block();
@@ -263,6 +295,7 @@ renderCUDA(
 	__shared__ float collected_conic_e[BLOCK3D_SIZE];
 	__shared__ float collected_conic_f[BLOCK3D_SIZE];
 	__shared__ float collected_o[BLOCK3D_SIZE];
+	__shared__ float collected_power[BLOCK3D_SIZE];
 
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
@@ -299,6 +332,8 @@ renderCUDA(
 			collected_conic_e[block.thread_rank()] = conic_opacity[coll_id * 7 + 4];
 			collected_conic_f[block.thread_rank()] = conic_opacity[coll_id * 7 + 5];
 			collected_o[block.thread_rank()] = conic_opacity[coll_id * 7 + 6];
+			collected_power[block.thread_rank()] =
+				powers == nullptr ? 2.0f : powers[coll_id];
 		}
 		block.sync();
 
@@ -322,13 +357,46 @@ renderCUDA(
 			float conic_e = collected_conic_e[j];
 			float conic_f = collected_conic_f[j];
 			float opa = collected_o[j];
+			const float p = collected_power[j];
 
-			float power = - 0.5 * (conic_a * d.x * d.x + conic_d * d.y * d.y + conic_f * d.z * d.z) - conic_b * d.x * d.y - conic_c * d.x * d.z - conic_e * d.y * d.z;
+			const float q =
+				conic_a * d.x * d.x + conic_d * d.y * d.y +
+				conic_f * d.z * d.z + 2.0f * conic_b * d.x * d.y +
+				2.0f * conic_c * d.x * d.z + 2.0f * conic_e * d.y * d.z;
 
-			if (power > 0.0f)
+			if (q < 0.0f)
 				continue;
 
-			const float G = exp(power);
+			float G;
+			float dG_dq;
+			float dG_dp = 0.0f;
+			if (kernel_kind == 1)
+			{
+				const float sqrt3 = 1.7320508075688772f;
+				const float e = expf(-sqrt3 * sqrtf(q));
+				G = (1.0f + sqrt3 * sqrtf(q)) * e;
+				dG_dq = -1.5f * e;
+			}
+			else if (powers != nullptr)
+			{
+				const float q_safe = fmaxf(q, 1.0e-12f);
+				const float q_power = q == 0.0f ? 0.0f : powf(q_safe, 0.5f * p);
+				float mass_normalization;
+				float d_log_mass_normalization_dp;
+				generalizedGaussianMassNormalizationGrad(
+					p, mass_normalization, d_log_mass_normalization_dp);
+				G = mass_normalization * expf(-0.5f * q_power);
+				dG_dq = q == 0.0f
+					? (p <= 2.00001f ? -0.5f * G : 0.0f)
+					: -0.25f * p * G * powf(q_safe, 0.5f * p - 1.0f);
+				dG_dp = G * (d_log_mass_normalization_dp
+					- 0.25f * q_power * logf(q_safe));
+			}
+			else
+			{
+				G = expf(-0.5f * q);
+				dG_dq = -0.5f * G;
+			}
 
 			// float alpha = min(1.0f, opa * G);
 			float alpha = opa * G;
@@ -349,25 +417,27 @@ renderCUDA(
 
 			// Helpful reusable temporary variables
 			const float dL_dG = opa * dL_dalpha;
-			const float gdx = G * d.x;
-			const float gdy = G * d.y;
-			const float gdz = G * d.z;
-			const float dG_ddelx = - conic_a * gdx - conic_b * gdy - conic_c * gdz;
-			const float dG_ddely = - conic_d * gdy - conic_b * gdx - conic_e * gdz;
-			const float dG_ddelz = - conic_f * gdz - conic_c * gdx - conic_e * gdy;
+			const float dG_ddelx = 2.0f * dG_dq *
+				(conic_a * d.x + conic_b * d.y + conic_c * d.z);
+			const float dG_ddely = 2.0f * dG_dq *
+				(conic_b * d.x + conic_d * d.y + conic_e * d.z);
+			const float dG_ddelz = 2.0f * dG_dq *
+				(conic_c * d.x + conic_e * d.y + conic_f * d.z);
 
 			atomicAdd(&dL_dmean3D_norm[global_id].x, dL_dG * dG_ddelx * ddelx_dx); // ddelx_dx is used to compensate ndc2pix
 			atomicAdd(&dL_dmean3D_norm[global_id].y, dL_dG * dG_ddely * ddely_dy); // ddelx_dx is used to compensate ndc2pix
 			atomicAdd(&dL_dmean3D_norm[global_id].z, dL_dG * dG_ddelz * ddelz_dz); // ddelx_dx is used to compensate ndc2pix
 
-			atomicAdd(&dL_dconic3D[global_id * 6 + 0], - 0.5 * gdx * d.x * dL_dG);  // conic_a
-			atomicAdd(&dL_dconic3D[global_id * 6 + 1], - 1.0 * gdx * d.y * dL_dG);  // conic_b
-			atomicAdd(&dL_dconic3D[global_id * 6 + 2], - 1.0 * gdx * d.z * dL_dG);  // conic_c
-			atomicAdd(&dL_dconic3D[global_id * 6 + 3], - 0.5 * gdy * d.y * dL_dG);  // conic_d
-			atomicAdd(&dL_dconic3D[global_id * 6 + 4], - 1.0 * gdy * d.z * dL_dG);  // conic_e
-			atomicAdd(&dL_dconic3D[global_id * 6 + 5], - 0.5 * gdz * d.z * dL_dG);  // conic_f
+			atomicAdd(&dL_dconic3D[global_id * 6 + 0], dG_dq * d.x * d.x * dL_dG);  // conic_a
+			atomicAdd(&dL_dconic3D[global_id * 6 + 1], 2.0f * dG_dq * d.x * d.y * dL_dG);  // conic_b
+			atomicAdd(&dL_dconic3D[global_id * 6 + 2], 2.0f * dG_dq * d.x * d.z * dL_dG);  // conic_c
+			atomicAdd(&dL_dconic3D[global_id * 6 + 3], dG_dq * d.y * d.y * dL_dG);  // conic_d
+			atomicAdd(&dL_dconic3D[global_id * 6 + 4], 2.0f * dG_dq * d.y * d.z * dL_dG);  // conic_e
+			atomicAdd(&dL_dconic3D[global_id * 6 + 5], dG_dq * d.z * d.z * dL_dG);  // conic_f
 
 			atomicAdd(&dL_dopacity[global_id], G * dL_dalpha);
+			if (powers != nullptr && kernel_kind == 0)
+				atomicAdd(&dL_dpower[global_id], opa * dG_dp * dL_dalpha);
 		}
 	}
 	
@@ -427,10 +497,13 @@ void BACKWARD::render(
 	const float sVoxel_x, float sVoxel_y, float sVoxel_z,
 	const float3* means3D_norm,
 	const float* conic_opacity,
+	const float* powers,
 	const uint32_t* n_contrib,
 	const float* dL_dpixels,
 	float3* dL_dmean3D_norm,
 	float* dL_dconic3D,
+	float* dL_dpower,
+	const int kernel_kind,
 	float* dL_dopacity
 	)
 {
@@ -441,10 +514,13 @@ void BACKWARD::render(
 		sVoxel_x, sVoxel_y, sVoxel_z,
 		means3D_norm,
 		conic_opacity,
+		powers,
 		n_contrib,
 		dL_dpixels,
 		dL_dmean3D_norm,
 		dL_dconic3D,
+		dL_dpower,
+		kernel_kind,
 		dL_dopacity
 		);
 }

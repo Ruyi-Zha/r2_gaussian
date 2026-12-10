@@ -7,13 +7,10 @@ Process raw CT data.
 import os
 import os.path as osp
 import numpy as np
-import pydicom
 import argparse
 import glob
-import scipy.ndimage as ndimage
 from tqdm import tqdm, trange
 import sys
-import tifffile
 import importlib
 
 sys.path.append("./")
@@ -38,20 +35,23 @@ def main(args):
         pbar.set_description(case_output_name)
         file_type = case_info["file_type"]
         case_output_path = osp.join(output_path, f"{case_output_name}.npy")
-        if not osp.exists(case_output_path):
-            if file_type == "dcm":
-                vol_out = process_dcm(case_info, target_size)
-            elif file_type == "raw":
-                vol_out = process_raw(case_info, target_size)
-            elif file_type == "tif":
-                vol_out = process_tif(case_info, target_size)
-            else:
-                raise ValueError("Unsupported file type")
-            np.save(case_output_path, vol_out.astype(np.float32))
+        if osp.exists(case_output_path):
+            print(f"Processed volume {case_output_path} exists and will be overwritten.")
+        if file_type == "dcm":
+            vol_out = process_dcm(case_info, target_size)
+        elif file_type == "raw":
+            vol_out = process_raw(case_info, target_size)
+        elif file_type == "tif":
+            vol_out = process_tif(case_info, target_size)
+        else:
+            raise ValueError("Unsupported file type")
+        np.save(case_output_path, vol_out.astype(np.float32))
 
 
 def process_dcm(case_info, target_size):
     """Process *.dcm files."""
+    import pydicom
+
     thickness = case_info["thickness"]
     dcm_path = sorted(glob.glob(osp.join(case_info["raw_path"], "*.dcm")))
     slices = []
@@ -91,11 +91,12 @@ def process_raw(case_info, target_size):
     data_max = data.max()
     data = (data - data_min) / (data_max - data_min)
     data = data.clip(0.0, 1.0)
-    data = reshape_vol(
-        data, case_info["spacing"], target_size, mode=case_info["reshape"]
-    )
+    if not case_info.get("preserve_shape", False):
+        data = reshape_vol(
+            data, case_info["spacing"], target_size, mode=case_info["reshape"]
+        )
     data = data.clip(0.0, 1.0)
-    data = data.transpose(case_info["transpose"])
+    data = data.transpose(case_info.get("transpose", [0, 1, 2]))
     if case_info["z_invert"]:
         data = data[:, :, ::-1]
     return data
@@ -103,6 +104,8 @@ def process_raw(case_info, target_size):
 
 def process_tif(case_info, target_size):
     """Process *.tif file."""
+    import tifffile
+
     data = tifffile.imread(case_info["raw_path"])
     data_min = data.min()
     data_max = data.max()
@@ -170,6 +173,8 @@ def crop_to_cube(array):
 
 def resample(image, spacing, new_spacing=[1, 1, 1]):
     """Resample to stantard spacing (keep physical scale stable, change pixel numbers)"""
+    import scipy.ndimage as ndimage
+
     # .mhd image order : z, y, x
     if not isinstance(spacing, np.ndarray):
         spacing = np.array(spacing)
@@ -188,6 +193,8 @@ def resample(image, spacing, new_spacing=[1, 1, 1]):
 
 def resize(scan, target_size):
     """Resize the scan based on given voxel dimension."""
+    import scipy.ndimage as ndimage
+
     scan_x, scan_y, scan_z = scan.shape
     zoom_x = target_size / scan_x
     zoom_y = target_size / scan_y
@@ -205,8 +212,8 @@ def resize(scan, target_size):
 if __name__ == "__main__":
     # fmt: off
     parser = argparse.ArgumentParser()
-    parser.add_argument("--metadata", default="data_generator/raw_metadata.py", type=str, help="Path to metadata.")
-    parser.add_argument("--output", default="data_generator/volume_gt", type=str, help="Path to output folder.")
+    parser.add_argument("--metadata", default="data_generator/synthetic_dataset/raw_metadata.py", type=str, help="Path to metadata.")
+    parser.add_argument("--output", default="data_generator/synthetic_dataset/volume_gt", type=str, help="Path to output folder.")
     parser.add_argument("--target_size", default=256, type=int, help="Target volume size (a cube)")
 
     # fmt: on

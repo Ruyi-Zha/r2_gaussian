@@ -55,7 +55,9 @@ namespace FORWARD
 		const float2* points_xy_image,
 		const float4* conic_opacity,
 		const float* mus,
+		const float* powers,
 		uint32_t* n_contrib,
+		const int kernel_kind,
 		float* out_color);
 }
 

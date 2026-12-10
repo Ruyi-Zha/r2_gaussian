@@ -1,20 +1,17 @@
 import os
 import numpy as np
-import tigre.algorithms as algs
-import open3d as o3d
 import sys
 import argparse
 import os.path as osp
-import json
-import pickle
-from tqdm import trange
 import copy
 import torch
 
 sys.path.append("./")
-from r2_gaussian.utils.ct_utils import get_geometry_tigre, recon_volume
+from r2_gaussian.utils.line_ct_utils import reconstruct_line_for_initialization
+from r2_gaussian.utils.matlab_circular_ct_utils import (
+    reconstruct_matlab_circular_for_initialization,
+)
 from r2_gaussian.arguments import ParamGroup, ModelParams, PipelineParams
-from r2_gaussian.utils.plot_utils import show_one_volume, show_two_volume
 from r2_gaussian.gaussian import GaussianModel, query, initialize_gaussian
 from r2_gaussian.utils.image_utils import metric_vol
 from r2_gaussian.dataset import Scene
@@ -40,6 +37,7 @@ def init_pcd(
     scanner_cfg,
     args: InitParams,
     save_path,
+    precomputed_volume=None,
 ):
     "Initialize Gaussians."
     recon_method = args.recon_method
@@ -58,21 +56,71 @@ def init_pcd(
         )
     else:
         # Use traditional algorithms for initialization
-        print(
-            f"Initialize point clouds with the volume reconstructed from {recon_method}."
-        )
-        vol = recon_volume(projs, angles, copy.deepcopy(geo), recon_method)
+        trajectory = scanner_cfg.get("trajectory", "circular")
+        if precomputed_volume is not None:
+            vol = precomputed_volume
+        elif trajectory == "line":
+            print(
+                "Initialize point clouds with sensitivity-normalized line-scan "
+                "backprojection (FDK is not defined for this trajectory)."
+            )
+            vol = reconstruct_line_for_initialization(
+                projs, scanner_cfg, angles
+            )
+        elif trajectory == "matlab_circular":
+            print(
+                "Initialize point clouds with sensitivity-normalized ASTRA "
+                "backprojection for the oblique MATLAB circular trajectory."
+            )
+            vol = reconstruct_matlab_circular_for_initialization(
+                projs, scanner_cfg, angles
+            )
+        else:
+            from r2_gaussian.utils.ct_utils import recon_volume
+
+            print(
+                f"Initialize point clouds with the volume reconstructed from {recon_method}."
+            )
+            vol = recon_volume(projs, angles, copy.deepcopy(geo), recon_method)
         # show_one_volume(vol)
 
-        density_mask = vol > args.density_thresh
+        finite_positive = np.isfinite(vol) & (vol > 0.0)
+        density_mask = finite_positive & (vol > args.density_thresh)
         valid_indices = np.argwhere(density_mask)
+
+        if valid_indices.shape[0] < n_points:
+            positive_values = vol[finite_positive]
+            if positive_values.size == 0:
+                raise RuntimeError(
+                    "Line-scan backprojection contains no positive finite voxels."
+                )
+
+            # A fixed CT-value threshold can be too strict for a normalized
+            # line-scan backprojection. Keep a pool of up to 4*n_points dense
+            # positive voxels, then sample spatially from that pool.
+            candidate_count = min(positive_values.size, max(4 * n_points, n_points))
+            threshold_index = positive_values.size - candidate_count
+            adaptive_threshold = float(
+                np.partition(positive_values, threshold_index)[threshold_index]
+            )
+            density_mask = finite_positive & (vol >= adaptive_threshold)
+            valid_indices = np.argwhere(density_mask)
+            print(
+                f"Only {np.count_nonzero(vol > args.density_thresh)} voxels exceed "
+                f"density_thresh={args.density_thresh:g}; using adaptive threshold "
+                f"{adaptive_threshold:.6g} with {valid_indices.shape[0]} candidates."
+            )
+
+        if valid_indices.shape[0] < n_points:
+            print(
+                f"Only {valid_indices.shape[0]} positive voxels are available; "
+                "initializing with all of them."
+            )
+            n_points = valid_indices.shape[0]
+
         offOrigin = np.array(scanner_cfg["offOrigin"])
         dVoxel = np.array(scanner_cfg["dVoxel"])
         sVoxel = np.array(scanner_cfg["sVoxel"])
-
-        assert (
-            valid_indices.shape[0] >= n_points
-        ), "Valid voxels less than target number of sampling. Check threshold"
 
         sampled_indices = valid_indices[
             np.random.choice(len(valid_indices), n_points, replace=False)
@@ -103,7 +151,12 @@ def main(
     )
     angles_train = np.stack([t2a(cam.angle) for cam in train_cameras], axis=0)
     scanner_cfg = scene.scanner_cfg
-    geo = get_geometry_tigre(scanner_cfg)
+    if scanner_cfg.get("trajectory", "circular") in ["line", "matlab_circular"]:
+        geo = None
+    else:
+        from r2_gaussian.utils.ct_utils import get_geometry_tigre
+
+        geo = get_geometry_tigre(scanner_cfg)
 
     save_path = args.output
     if not save_path:
@@ -117,9 +170,8 @@ def main(
         else:
             assert False, f"Could not recognize scene type: {args.source_path}."
 
-    assert not osp.exists(
-        save_path
-    ), f"Initialization file {save_path} exists! Delete it first."
+    if osp.exists(save_path):
+        print(f"Initialization file {save_path} exists and will be overwritten.")
     os.makedirs(osp.dirname(save_path), exist_ok=True)
 
     init_pcd(

@@ -24,6 +24,17 @@ from r2_gaussian.dataset.cameras import Camera
 from r2_gaussian.arguments import PipelineParams
 
 
+def kernel_type_to_id(kernel_type):
+    kernel_ids = {"gaussian": 0, "matern32": 1}
+    try:
+        return kernel_ids[str(kernel_type).lower()]
+    except KeyError as exc:
+        raise ValueError(
+            f"Unsupported kernel_type '{kernel_type}'. "
+            "Choose gaussian or matern32."
+        ) from exc
+
+
 def query(
     pc: GaussianModel,
     center,
@@ -47,12 +58,14 @@ def query(
         center_y=float(center[1]),
         center_z=float(center[2]),
         prefiltered=False,
+        kernel_kind=kernel_type_to_id(pipe.kernel_type),
         debug=pipe.debug,
     )
     voxelizer = GaussianVoxelizer(voxel_settings=voxel_settings)
 
     means3D = pc.get_xyz
     density = pc.get_density
+    powers = pc.get_power_parameter
 
     scales = None
     rotations = None
@@ -66,6 +79,7 @@ def query(
     vol_pred, radii = voxelizer(
         means3D=means3D,
         opacities=density,
+        powers=powers,
         scales=scales,
         rotations=rotations,
         cov3D_precomp=cov3D_precomp,
@@ -104,7 +118,7 @@ def render(
     if mode == 0:
         tanfovx = 1.0
         tanfovy = 1.0
-    elif mode == 1:
+    elif mode in [1, 2, 3]:
         tanfovx = math.tan(viewpoint_camera.FoVx * 0.5)
         tanfovy = math.tan(viewpoint_camera.FoVy * 0.5)
     else:
@@ -121,6 +135,7 @@ def render(
         campos=viewpoint_camera.camera_center,
         prefiltered=False,
         mode=viewpoint_camera.mode,
+        kernel_kind=kernel_type_to_id(pipe.kernel_type),
         debug=pipe.debug,
     )
 
@@ -129,6 +144,7 @@ def render(
     means3D = pc.get_xyz
     means2D = screenspace_points
     density = pc.get_density
+    powers = pc.get_power_parameter
 
     # If precomputed 3d covariance is provided, use it. If not, then it will be computed from
     # scaling / rotation by the rasterizer.
@@ -146,6 +162,7 @@ def render(
         means3D=means3D,
         means2D=means2D,
         opacities=density,
+        powers=powers,
         scales=scales,
         rotations=rotations,
         cov3D_precomp=cov3D_precomp,

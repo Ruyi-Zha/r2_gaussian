@@ -28,6 +28,11 @@ def prepare_output_and_logger(args):
     # Set up output folder
     print("Output folder: {}".format(args.model_path))
     os.makedirs(args.model_path, exist_ok=True)
+    if getattr(args, 'metrics_only', False):
+        # Initialization comparisons keep numerical reports, not training
+        # configuration dumps or TensorBoard event files.
+        print('Metrics-only output: skip cfg_args and TensorBoard files')
+        return None
     with open(osp.join(args.model_path, "cfg_args"), "w") as cfg_log_f:
         cfg_log_f.write(str(Namespace(**vars(args))))
 

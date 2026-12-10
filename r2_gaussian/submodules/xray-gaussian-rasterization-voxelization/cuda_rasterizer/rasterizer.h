@@ -41,6 +41,7 @@ namespace CudaRasterizer
 			const int width, int height,
 			const float* means3D,
 			const float* opacities,
+			const float* powers,
 			const float* scales,
 			const float scale_modifier,
 			const float* rotations,
@@ -51,6 +52,7 @@ namespace CudaRasterizer
 			const float tan_fovx, float tan_fovy,
 			const bool prefiltered,
 			const int mode,
+			const int kernel_kind,
 			float* out_color,
 			int* radii = nullptr,
 			bool debug = false);
@@ -59,6 +61,7 @@ namespace CudaRasterizer
 			const int P, int R,
 			const int width, int height,
 			const float* means3D,
+			const float* powers,
 			const float* scales,
 			const float scale_modifier,
 			const float* rotations,
@@ -75,12 +78,14 @@ namespace CudaRasterizer
 			float* dL_dmean2D,
 			float* dL_dconic,
 			float* dL_dopacity,
+			float* dL_dpower,
 			float* dL_dmu,
 			float* dL_dmean3D,
 			float* dL_dcov3D,
 			float* dL_dscale,
 			float* dL_drot,
 			const int mode,
+			const int kernel_kind,
 			bool debug);
 	};
 

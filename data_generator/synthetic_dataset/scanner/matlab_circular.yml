@@ -1,0 +1,63 @@
+# Oblique circular cone-vector geometry copied from fdk1024.m.
+# The detector plane remains parallel to world XY instead of facing the source.
+mode: cone
+trajectory: matlab_circular
+filter: null
+
+# In this special geometry DSO and DSD are axial Z separations, matching the
+# MATLAB names source_origin and source_det. At 45 degrees the Euclidean
+# source-to-origin and source-to-detector-centre distances are larger.
+DSD: 800.0
+DSO: 200.0
+tiltAngle: 45.0
+
+# Detector arrays are [v, u].
+nDetector:
+- 1024
+- 1024
+dDetector:
+- 0.1
+- 0.1
+sDetector:
+- 102.4
+- 102.4
+
+# Volume arrays are [x, y, z].
+nVoxel:
+- 256
+- 256
+- 50
+dVoxel:
+- 0.085
+- 0.085
+- 0.085
+sVoxel:
+- 21.76
+- 21.76
+- 4.25
+
+offOrigin:
+- 0.0
+- 0.0
+- 0.0
+offDetector:
+- 0.0
+- 0.0
+
+accuracy: 0.5
+totalAngle: 360.0
+startAngle: 0.0
+expectedNumViews: 180
+randomSeed: 0
+
+previewSliceAxis: 2
+restoreRawSliceXY: false
+rotateProjectionPreview180: false
+transposeProjectionPreview: false
+
+# fdk1024.m generates noiseless forward projections.
+noise: false
+possion_noise: 100000
+gaussian_noise:
+- 0
+- 10
